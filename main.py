@@ -2,17 +2,19 @@
 
 
 
+
 import os
 import threading
-from datetime import date
 from flask import Flask
 import telebot
 from telebot import types
 
-# =====================================
-# CUSTOMS RULES — UZBEKISTAN
-# Данные для версии на 15.12.2026
-# =====================================
+TOKEN = os.getenv("BOT_TOKEN")
+if not TOKEN:
+    raise RuntimeError("BOT_TOKEN не найден в Render")
+
+bot = telebot.TeleBot(TOKEN)
+app = Flask(__name__)
 
 DUTY_FREE_LIMITS = {
     "air": 1000,
@@ -24,93 +26,96 @@ DUTY_FREE_LIMITS = {
 
 DUTY_RATE = 0.30
 MIN_PAYMENT_PER_KG = 3.00
-
 RULES_DATE = "15.12.2026"
 
-# Минимум за кг пока рассчитывается от полного веса.
-# Эту основу необходимо дополнительно подтвердить
-# по официальному порядку применения ставки.
-
-TOKEN = os.getenv("BOT_TOKEN")
-if not TOKEN:
-    raise RuntimeError("BOT_TOKEN не найден в Environment Variables")
-
-bot = telebot.TeleBot(TOKEN)
-app = Flask(__name__)
-
 users = {}
-
-METHODS = ["air", "rail", "road", "courier", "post"]
 
 TEXT = {
     "ru": {
         "welcome": "Добро пожаловать в CustomsUZ!\n\nВыберите язык:",
         "method": "Выберите способ ввоза:",
-        "air": "✈️ Самолёт — в багаже",
-        "rail": "🚆 Поезд / водный транспорт",
-        "road": "🚗 Автомобиль / пешком",
-        "courier": "📦 Международный курьер",
-        "post": "✉️ Международная почта",
-        "price": "Введите таможенную стоимость товара в долларах США.\n\nДля почты и курьера учитывайте доставку, если она включается в таможенную стоимость.",
-        "weight": "Введите общий вес товара в килограммах:",
+        "air": "Самолёт — в багаже ✈️",
+        "rail": "Поезд / водный транспорт 🚆",
+        "road": "Автомобиль / пешком 🚗",
+        "courier": "Международный курьер 📦",
+        "post": "Международная почта ✉️",
+        "price": "Введите стоимость товара в долларах США 💵",
+        "weight": "Введите общий вес товара в килограммах ⚖️",
         "invalid": "Введите корректное число больше нуля.",
-        "cancel": "Расчёт отменён. Для нового расчёта отправьте /start",
-        "limit": "Беспошлинный лимит: ${limit:.2f}",
-        "excess": "Сумма превышения: ${excess:.2f}",
+        "again": "Новый расчёт 🔄",
+        "choose_again": "Для нового расчёта нажмите кнопку ниже.",
+        "result": "РЕЗУЛЬТАТ РАСЧЁТА 🧾",
+        "method_label": "Способ ввоза",
+        "price_label": "Стоимость товара",
+        "weight_label": "Вес",
+        "limit_label": "Беспошлинный лимит",
+        "excess_label": "Сумма превышения",
         "rate": "Ставка: 30%, минимум $3 за кг",
-        "payment": "Предварительный таможенный платёж: ${payment:.2f}",
-        "no_payment": "По введённым данным превышения лимита нет.",
-        "result_title": "РЕЗУЛЬТАТ CUSTOMSUZ",
-        "warning_air": "⚠️ Для авиабагажа лимит может не применяться, если пребывание за границей было менее 3 календарных дней.",
-        "warning_land": "⚠️ Для поездного, речного и автомобильного ввоза лимит может не применяться, если пребывание за границей было менее 2 календарных дней.",
-        "warning_courier": "⚠️ Лимит $200 общий на одного получателя за календарный месяц. В расчёте предполагается, что он ещё не использован.",
-        "warning_post": "⚠️ В расчёте предполагается, что лимит международной почты $100 доступен полностью.",
-        "warning_general": "⚠️ Результат ориентировочный. Фактическую сумму определяет таможенный орган. Расчёт предполагает личное некоммерческое использование товара.",
-        "again": "Для нового расчёта отправьте /start",
-        "date": "Правила расчёта: {date}",
+        "payment_label": "Таможенный платёж",
+        "no_payment": "Превышения беспошлинного лимита нет ✅",
+        "date": "Правила расчёта",
+        "warning_air": "Лимит для авиабагажа может не применяться при пребывании за границей менее 3 календарных дней ⚠️",
+        "warning_land": "Лимит для поездного, водного и автомобильного ввоза может не применяться при пребывании за границей менее 2 календарных дней ⚠️",
+        "warning_courier": "В расчёте предполагается, что месячный лимит $200 доступен полностью ⚠️",
+        "warning_post": "В расчёте предполагается, что лимит международной почты $100 доступен полностью ⚠️",
+        "disclaimer": "Расчёт ориентировочный. Итоговую сумму определяет таможенный орган.",
+        "cancel": "Расчёт отменён. Для начала отправьте /start.",
+        "start_again": "Отправьте /start для начала работы.",
     },
     "uz": {
         "welcome": "CustomsUZ xizmatiga xush kelibsiz!\n\nTilni tanlang:",
         "method": "Olib kirish usulini tanlang:",
-        "air": "✈️ Samolyot — bagajda",
-        "rail": "🚆 Poyezd / suv transporti",
-        "road": "🚗 Avtomobil / piyoda",
-        "courier": "📦 Xalqaro kuryer",
-        "post": "✉️ Xalqaro pochta",
-        "price": "Tovarning bojxona qiymatini AQSh dollarida kiriting.\n\nPochta va kuryer uchun yetkazib berish xarajati bojxona qiymatiga kiritilsa, uni ham hisobga oling.",
-        "weight": "Tovarning umumiy og‘irligini kilogrammda kiriting:",
+        "air": "Samolyot — bagajda ✈️",
+        "rail": "Poyezd / suv transporti 🚆",
+        "road": "Avtomobil / piyoda 🚗",
+        "courier": "Xalqaro kuryer 📦",
+        "post": "Xalqaro pochta ✉️",
+        "price": "Tovar qiymatini AQSh dollarida kiriting 💵",
+        "weight": "Tovarning umumiy og‘irligini kilogrammda kiriting ⚖️",
         "invalid": "Noldan katta to‘g‘ri son kiriting.",
-        "cancel": "Hisoblash bekor qilindi. Yangi hisoblash uchun /start yuboring.",
-        "limit": "Bojsiz limit: ${limit:.2f}",
-        "excess": "Limitdan oshgan summa: ${excess:.2f}",
+        "again": "Yangi hisob-kitob 🔄",
+        "choose_again": "Yangi hisob-kitob uchun quyidagi tugmani bosing.",
+        "result": "HISOB-KITOB NATIJASI 🧾",
+        "method_label": "Olib kirish usuli",
+        "price_label": "Tovar qiymati",
+        "weight_label": "Og‘irligi",
+        "limit_label": "Bojsiz limit",
+        "excess_label": "Limitdan oshgan summa",
         "rate": "Stavka: 30%, kamida har kg uchun $3",
-        "payment": "Dastlabki bojxona to‘lovi: ${payment:.2f}",
-        "no_payment": "Kiritilgan ma’lumotlar bo‘yicha limitdan oshmagan.",
-        "result_title": "CUSTOMSUZ NATIJASI",
-        "warning_air": "⚠️ Chet elda 3 kalendar kundan kam bo‘linganda samolyot bagaji uchun limit qo‘llanmasligi mumkin.",
-        "warning_land": "⚠️ Chet elda 2 kalendar kundan kam bo‘linganda poyezd, suv yoki avtomobil orqali olib kirishda limit qo‘llanmasligi mumkin.",
-        "warning_courier": "⚠️ $200 limit bir kalendar oyida bir oluvchiga umumiy qo‘llanadi. Hisobda limit hali ishlatilmagan deb olinadi.",
-        "warning_post": "⚠️ Hisobda xalqaro pochta uchun $100 limit to‘liq mavjud deb olinadi.",
-        "warning_general": "⚠️ Natija taxminiy. Yakuniy summani bojxona organi belgilaydi. Hisob tovar shaxsiy, notijorat maqsadida olib kirilayotgan deb hisoblaydi.",
-        "again": "Yangi hisoblash uchun /start yuboring.",
-        "date": "Hisoblash qoidalari: {date}",
+        "payment_label": "Bojxona to‘lovi",
+        "no_payment": "Bojsiz limitdan oshmagan ✅",
+        "date": "Hisob-kitob qoidalari sanasi",
+        "warning_air": "Chet elda 3 kalendar kundan kam bo‘linganda samolyot bagaji limiti qo‘llanmasligi mumkin ⚠️",
+        "warning_land": "Chet elda 2 kalendar kundan kam bo‘linganda poyezd, suv yoki avtomobil limiti qo‘llanmasligi mumkin ⚠️",
+        "warning_courier": "Hisobda oylik $200 limit to‘liq mavjud deb olinadi ⚠️",
+        "warning_post": "Hisobda xalqaro pochta uchun $100 limit to‘liq mavjud deb olinadi ⚠️",
+        "disclaimer": "Hisob taxminiy. Yakuniy summani bojxona organi belgilaydi.",
+        "cancel": "Hisoblash bekor qilindi. Boshlash uchun /start yuboring.",
+        "start_again": "Ishni boshlash uchun /start yuboring.",
     }
 }
 
+METHODS = ["air", "rail", "road", "courier", "post"]
 
-def keyboard(items):
-    kb = types.ReplyKeyboardMarkup(
+
+def make_keyboard(items):
+    keyboard = types.ReplyKeyboardMarkup(
         resize_keyboard=True,
         one_time_keyboard=True
     )
     for item in items:
-        kb.add(item)
-    return kb
+        keyboard.add(item)
+    return keyboard
 
 
 def show_methods(chat_id, lang):
-    kb = keyboard([TEXT[lang][m] for m in METHODS])
-    bot.send_message(chat_id, TEXT[lang]["method"], reply_markup=kb)
+    bot.send_message(
+        chat_id,
+        TEXT[lang]["method"],
+        reply_markup=make_keyboard(
+            [TEXT[lang][m] for m in METHODS]
+        )
+    )
 
 
 def calculate(method, price, weight):
@@ -120,33 +125,30 @@ def calculate(method, price, weight):
     if excess <= 0:
         return limit, excess, 0.0
 
-    percentage_payment = excess * DUTY_RATE
+    percent_payment = excess * DUTY_RATE
     minimum_payment = weight * MIN_PAYMENT_PER_KG
 
-    payment = max(percentage_payment, minimum_payment)
-
-    return limit, excess, payment
+    return limit, excess, max(percent_payment, minimum_payment)
 
 
 @bot.message_handler(commands=["start"])
 def start(message):
     users[message.chat.id] = {"step": "language"}
 
-    kb = keyboard(["Русский", "O‘zbekcha"])
-
     bot.send_message(
         message.chat.id,
         TEXT["ru"]["welcome"],
-        reply_markup=kb
+        reply_markup=make_keyboard(["Русский", "O‘zbekcha"])
     )
 
 
 @bot.message_handler(commands=["cancel"])
 def cancel(message):
     users.pop(message.chat.id, None)
+
     bot.send_message(
         message.chat.id,
-        "Расчёт отменён. Отправьте /start для нового расчёта.",
+        "Расчёт отменён. Отправьте /start для начала.",
         reply_markup=types.ReplyKeyboardRemove()
     )
 
@@ -173,7 +175,19 @@ def handle_message(message):
         return
 
     lang = user.get("lang", "ru")
-    text = message.text.strip()
+    text = (message.text or "").strip()
+
+    if user["step"] == "again":
+        if text == TEXT[lang]["again"]:
+            user["step"] = "method"
+            show_methods(chat_id, lang)
+        else:
+            bot.send_message(
+                chat_id,
+                TEXT[lang]["choose_again"],
+                reply_markup=make_keyboard([TEXT[lang]["again"]])
+            )
+        return
 
     if user["step"] == "method":
         selected = None
@@ -190,13 +204,17 @@ def handle_message(message):
         user["method"] = selected
         user["step"] = "price"
 
-        bot.send_message(chat_id, TEXT[lang]["price"])
+        bot.send_message(
+            chat_id,
+            TEXT[lang]["price"],
+            reply_markup=types.ReplyKeyboardRemove()
+        )
         return
 
     if user["step"] == "price":
         try:
             price = float(text.replace(",", "."))
-            if price <= 0 or price > 100000000:
+            if price <= 0:
                 raise ValueError
         except ValueError:
             bot.send_message(chat_id, TEXT[lang]["invalid"])
@@ -211,7 +229,7 @@ def handle_message(message):
     if user["step"] == "weight":
         try:
             weight = float(text.replace(",", "."))
-            if weight <= 0 or weight > 100000:
+            if weight <= 0:
                 raise ValueError
         except ValueError:
             bot.send_message(chat_id, TEXT[lang]["invalid"])
@@ -220,56 +238,49 @@ def handle_message(message):
         method = user["method"]
         price = user["price"]
 
-        limit, excess, payment = calculate(
-            method,
-            price,
-            weight
-        )
-
-        method_name = TEXT[lang][method]
+        limit, excess, payment = calculate(method, price, weight)
 
         result = (
-            f"🧾 {TEXT[lang]['result_title']}\n\n"
-            f"Способ ввоза: {method_name}\n"
-            f"Стоимость: ${price:.2f}\n"
-            f"Вес: {weight:.2f} кг\n\n"
-            f"{TEXT[lang]['limit'].format(limit=limit)}\n"
+            f"{TEXT[lang]['result']}\n\n"
+            f"{TEXT[lang]['method_label']}: {TEXT[lang][method]}\n"
+            f"{TEXT[lang]['price_label']}: ${price:.2f} 💵\n"
+            f"{TEXT[lang]['weight_label']}: {weight:.2f} кг ⚖️\n\n"
+            f"{TEXT[lang]['limit_label']}: ${limit:.2f} 📦\n"
         )
 
         if excess > 0:
             result += (
-                f"{TEXT[lang]['excess'].format(excess=excess)}\n"
+                f"{TEXT[lang]['excess_label']}: ${excess:.2f} 📊\n"
                 f"{TEXT[lang]['rate']}\n"
-                f"{TEXT[lang]['payment'].format(payment=payment)}\n"
+                f"{TEXT[lang]['payment_label']}: ${payment:.2f} 💰\n"
             )
         else:
             result += TEXT[lang]["no_payment"] + "\n"
 
-        result += "\n" + TEXT[lang]["date"].format(date=RULES_DATE)
+        result += f"\n{TEXT[lang]['date']}: {RULES_DATE} 📅"
 
         if method == "air":
             result += "\n\n" + TEXT[lang]["warning_air"]
-
         elif method in ["rail", "road"]:
             result += "\n\n" + TEXT[lang]["warning_land"]
-
         elif method == "courier":
             result += "\n\n" + TEXT[lang]["warning_courier"]
-
         elif method == "post":
             result += "\n\n" + TEXT[lang]["warning_post"]
 
-        result += "\n\n" + TEXT[lang]["warning_general"]
+        result += "\n\n" + TEXT[lang]["disclaimer"]
 
         bot.send_message(chat_id, result)
-        bot.send_message(chat_id, TEXT[lang]["again"])
 
-        users[chat_id] = {
-            "lang": lang,
-            "step": "method"
-        }
+        # Ждём, пока пользователь сам нажмёт кнопку
+        user["step"] = "again"
 
-        show_methods(chat_id, lang)
+        bot.send_message(
+            chat_id,
+            TEXT[lang]["choose_again"],
+            reply_markup=make_keyboard([TEXT[lang]["again"]])
+        )
+        return
 
 
 @app.route("/")
