@@ -1,136 +1,170 @@
 
 
+
 import os
 import threading
 from flask import Flask
 import telebot
 from telebot import types
 
-TOKEN = os.environ.get("BOT_TOKEN")
-
+TOKEN = os.getenv("BOT_TOKEN")
 if not TOKEN:
-    raise RuntimeError("BOT_TOKEN is not set")
+    raise RuntimeError("BOT_TOKEN не найден")
 
 bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
-user_data = {}
 
-@app.route("/")
-def home():
-    return "CustomsUZ bot is running!"
+users = {}
 
-@app.route("/health")
-def health():
-    return {"status": "ok"}
+TEXT = {
+    "ru": {
+        "language": "Выберите язык / Tilni tanlang:",
+        "method": "Выберите способ ввоза:",
+        "air": "✈️ Самолёт — в багаже",
+        "rail": "🚆 Поезд / водный транспорт",
+        "road": "🚗 Автомобиль / пешком",
+        "courier": "📦 Международный курьер",
+        "post": "✉️ Международная почта",
+        "price": "Введите стоимость товара в долларах США:",
+        "weight": "Введите общий вес посылки в килограммах:",
+        "invalid": "Введите число больше нуля.",
+        "result": (
+            "Данные приняты!\n\n"
+            "Способ ввоза: {method}\n"
+            "Стоимость: ${price:.2f}\n"
+            "Вес: {weight:.2f} кг\n\n"
+            "⚠️ Это предварительная версия CustomsUZ.\n"
+            "Точный расчёт таможенных платежей пока подключается. "
+            "Не используйте этот результат для оплаты или оформления."
+        ),
+        "again": "Чтобы выполнить новый расчёт, отправьте /start",
+        "warning": "Важно: для авиабагажа льгота может зависеть от условий поездки.",
+    },
+    "uz": {
+        "language": "Tilni tanlang:",
+        "method": "Tovarni olib kirish usulini tanlang:",
+        "air": "✈️ Samolyot — bagajda",
+        "rail": "🚆 Poyezd / suv transporti",
+        "road": "🚗 Avtomobil / piyoda",
+        "courier": "📦 Xalqaro kuryer",
+        "post": "✉️ Xalqaro pochta",
+        "price": "Tovar qiymatini AQSh dollarida kiriting:",
+        "weight": "Jo‘natmaning umumiy og‘irligini kilogrammda kiriting:",
+        "invalid": "Noldan katta son kiriting.",
+        "result": (
+            "Ma’lumotlar qabul qilindi!\n\n"
+            "Olib kirish usuli: {method}\n"
+            "Qiymati: ${price:.2f}\n"
+            "Og‘irligi: {weight:.2f} kg\n\n"
+            "⚠️ Bu CustomsUZ xizmatining dastlabki versiyasi.\n"
+            "Bojxona to‘lovlarining aniq hisobi hali ulanmoqda. "
+            "Ushbu natijadan to‘lov yoki rasmiylashtirish uchun foydalanmang."
+        ),
+        "again": "Yangi hisob-kitob uchun /start buyrug‘ini yuboring.",
+        "warning": "Muhim: samolyot bagaji uchun imtiyoz safar shartlariga bog‘liq bo‘lishi mumkin.",
+    }
+}
+
+METHODS = ["air", "rail", "road", "courier", "post"]
+
+
+def show_methods(chat_id, lang):
+    keyboard = types.ReplyKeyboardMarkup(
+        resize_keyboard=True, one_time_keyboard=True
+    )
+    for method in METHODS:
+        keyboard.add(TEXT[lang][method])
+    bot.send_message(chat_id, TEXT[lang]["method"], reply_markup=keyboard)
+
 
 @bot.message_handler(commands=["start"])
 def start(message):
+    users[message.chat.id] = {}
     keyboard = types.ReplyKeyboardMarkup(
-        resize_keyboard=True
+        resize_keyboard=True, one_time_keyboard=True
     )
-    keyboard.add("🇷🇺 Русский", "🇺🇿 O‘zbekcha")
-
+    keyboard.add("Русский", "O‘zbekcha")
     bot.send_message(
         message.chat.id,
-        "Добро пожаловать в CustomsUZ!\n\n"
-        "Предварительный помощник по таможенным "
-        "платежам в Узбекистане.\n\n"
-        "Выберите язык:",
+        "Добро пожаловать в CustomsUZ!\n\n" + TEXT["ru"]["language"],
         reply_markup=keyboard
     )
 
-@bot.message_handler(
-    func=lambda m: m.text in ["🇷🇺 Русский", "🇺🇿 O‘zbekcha"]
-)
+
+@bot.message_handler(func=lambda message: message.text in ["Русский", "O‘zbekcha"])
 def choose_language(message):
-    user_data[message.chat.id] = {
-        "language": message.text
-    }
+    lang = "ru" if message.text == "Русский" else "uz"
+    users.setdefault(message.chat.id, {})["lang"] = lang
+    show_methods(message.chat.id, lang)
 
-    keyboard = types.ReplyKeyboardMarkup(resize_keyboard=True)
-    keyboard.add("Международный курьер", "Международная почта")
 
-    bot.send_message(
-        message.chat.id,
-        "Выберите способ доставки:",
-        reply_markup=keyboard
-    )
+@bot.message_handler(func=lambda message: True)
+def handle_message(message):
+    chat_id = message.chat.id
+    user = users.setdefault(chat_id, {})
+    lang = user.get("lang", "ru")
+    text = message.text.strip()
 
-@bot.message_handler(
-    func=lambda m: m.text in [
-        "Международный курьер",
-        "Международная почта"
-    ]
-)
-def choose_delivery(message):
-    user_data.setdefault(message.chat.id, {})[
-        "delivery"
-    ] = message.text
+    if "method" not in user:
+        selected = None
+        for method in METHODS:
+            if text == TEXT[lang][method]:
+                selected = method
+                break
 
-    msg = bot.send_message(
-        message.chat.id,
-        "Введите стоимость товара в USD:"
-    )
-    bot.register_next_step_handler(msg, get_price)
+        if not selected:
+            bot.send_message(chat_id, TEXT[lang]["method"])
+            return
 
-def get_price(message):
-    try:
-        price = float(message.text.replace(",", "."))
-        if price <= 0:
-            raise ValueError
+        user["method"] = selected
+        bot.send_message(chat_id, TEXT[lang]["price"])
+        return
 
-        user_data[message.chat.id]["price"] = price
+    if "price" not in user:
+        try:
+            price = float(text.replace(",", "."))
+            if price <= 0:
+                raise ValueError()
+        except ValueError:
+            bot.send_message(chat_id, TEXT[lang]["invalid"])
+            return
 
-        msg = bot.send_message(
-            message.chat.id,
-            "Введите вес посылки в килограммах:"
-        )
-        bot.register_next_step_handler(msg, get_weight)
+        user["price"] = price
+        bot.send_message(chat_id, TEXT[lang]["weight"])
+        return
 
-    except ValueError:
-        msg = bot.send_message(
-            message.chat.id,
-            "Введите положительное число, например 150:"
-        )
-        bot.register_next_step_handler(msg, get_price)
+    if "weight" not in user:
+        try:
+            weight = float(text.replace(",", "."))
+            if weight <= 0:
+                raise ValueError()
+        except ValueError:
+            bot.send_message(chat_id, TEXT[lang]["invalid"])
+            return
 
-def get_weight(message):
-    try:
-        weight = float(message.text.replace(",", "."))
-        if weight <= 0:
-            raise ValueError
+        user["weight"] = weight
+        method_name = TEXT[lang][user["method"]]
 
-        data = user_data[message.chat.id]
-        data["weight"] = weight
-
-        bot.send_message(
-            message.chat.id,
-            "Данные приняты!\n\n"
-            f"Доставка: {data['delivery']}\n"
-            f"Стоимость: ${data['price']:.2f}\n"
-            f"Вес: {weight:.2f} кг\n\n"
-            "Это тестовая версия CustomsUZ. "
-            "Точный расчёт пошлины пока не подключён. "
-            "Мы добавим проверенные таможенные правила."
+        result = TEXT[lang]["result"].format(
+            method=method_name,
+            price=user["price"],
+            weight=weight
         )
 
-    except ValueError:
-        msg = bot.send_message(
-            message.chat.id,
-            "Введите положительный вес, например 2.5:"
-        )
-        bot.register_next_step_handler(msg, get_weight)
+        if user["method"] == "air":
+            result += "\n\n" + TEXT[lang]["warning"]
 
-def run_bot():
-    bot.infinity_polling(skip_pending=True)
+        bot.send_message(chat_id, result)
+        bot.send_message(chat_id, TEXT[lang]["again"])
+
+        users[chat_id] = {"lang": lang}
+
+
+@app.route("/")
+def home():
+    return "CustomsUZ is running!"
+
 
 if __name__ == "__main__":
-    threading.Thread(
-        target=run_bot,
-        daemon=True
-    ).start()
-
-    app.run(
-        host="0.0.0.0",
-        port=int(os.environ.get("PORT", 10000))
-    )
+    threading.Thread(target=bot.infinity_polling, daemon=True).start()
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
