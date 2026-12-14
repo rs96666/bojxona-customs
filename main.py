@@ -1,23 +1,19 @@
-
-
-
-
-
-
 import os
 import threading
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+
 from flask import Flask
 import telebot
 from telebot import types
 
 # ============================================================
-# CUSTOMSUZ — test version with general calculator + iPhone
-# Price reference date: 15.12.2026
-#
-# iPhone prices: official Apple regional starting prices,
-# converted to USD using the reference rates below, then +$100.
-# These are BASE-CONFIGURATION estimates, not live prices.
+# CUSTOMSUZ — prototype
+# IMPORTANT:
+# - General calculator retains the prototype formula: 30%, min $3/kg.
+# - iPhone calculator does NOT ask for weight and currently calculates
+#   30% of the amount above the selected duty-free limit.
+# - These rates/limits must be legally verified before public launch.
+# - iPhone prices use one common USD table for Dubai, China, and USA.
 # ============================================================
 
 TOKEN = os.getenv("BOT_TOKEN")
@@ -26,10 +22,11 @@ if not TOKEN:
 
 bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
+
+# State is kept per Telegram user, not per group chat.
+# It is still in memory: a Render restart resets unfinished calculations.
 users = {}
 
-# General calculator settings retained from the previous prototype.
-# These values are configurable and should be rechecked before public launch.
 DUTY_FREE_LIMITS = {
     "air": Decimal("1000"),
     "rail": Decimal("500"),
@@ -40,90 +37,66 @@ DUTY_FREE_LIMITS = {
 DUTY_RATE = Decimal("0.30")
 MIN_PAYMENT_PER_KG = Decimal("3.00")
 
-# Reference FX rates, dated 14.12.2026:
-# 1 USD = 3.673 AED
-# 1 USD = 6.680 CNY
-# Rates are fixed in this prototype; update them when refreshing Apple prices.
-FX = {
-    "USD": Decimal("1"),
-    "AED": Decimal("3.673"),
-    "CNY": Decimal("6.680"),
-}
-FX_DATE = "14.12.2026"
-PRICE_DATE = "15.12.2026"
 IPHONE_MARKUP_USD = Decimal("100")
 
+# Region is kept as a user-selected label only. The same USD price table
+# is intentionally used for Dubai, China, and the USA.
 REGIONS = {
-    "uae": {"label": "🇦🇪 Дубай", "currency": "AED"},
-    "china": {"label": "🇨🇳 Китай", "currency": "CNY"},
-    "usa": {"label": "🇺🇸 Америка", "currency": "USD"},
+    "uae": {"label": "🇦🇪 Дубай"},
+    "china": {"label": "🇨🇳 Китай"},
+    "usa": {"label": "🇺🇸 США"},
 }
 
-# Official Apple starting prices for the base storage configuration.
-# UAE: Apple UAE; China: Apple China; USA: Apple US.
-# iPhone 17 Pro prices use Apple's official launch pricing where the
-# models are no longer listed in the current buy-iphone catalogue.
-# 18 standard and 18e are not listed because Apple has not published
-# official prices for those models as of the reference date.
+# Common reference prices in USD for all three selected regions.
+# Only storage options that exist for each model are listed.
 IPHONE_MODELS = {
     "17e": {
         "label": "iPhone 17e",
-        "storage": "256 GB",
-        "prices": {"uae": Decimal("2999"), "china": Decimal("5299"), "usa": Decimal("699")},
-        "sources": {
-            "uae": "https://www.apple.com/ae/shop/buy-iphone",
-            "china": "https://www.apple.com.cn/shop/buy-iphone",
-            "usa": "https://www.apple.com/shop/buy-iphone",
+        "prices": {
+            "256 GB": Decimal("699"),
+            "512 GB": Decimal("899"),
         },
     },
     "17": {
         "label": "iPhone 17",
-        "storage": "256 GB",
-        "prices": {"uae": Decimal("3799"), "china": Decimal("6799"), "usa": Decimal("899")},
-        "sources": {
-            "uae": "https://www.apple.com/ae/shop/buy-iphone/iphone-17",
-            "china": "https://www.apple.com.cn/shop/buy-iphone",
-            "usa": "https://www.apple.com/shop/buy-iphone",
+        "prices": {
+            "256 GB": Decimal("899"),
+            "512 GB": Decimal("1099"),
         },
     },
     "17pro": {
         "label": "iPhone 17 Pro",
-        "storage": "256 GB",
-        "prices": {"uae": Decimal("4699"), "china": Decimal("8999"), "usa": Decimal("1099")},
-        "sources": {
-            "uae": "https://www.apple.com/ae/newsroom/2025/09/apple-unveils-iphone-17-pro-and-iphone-17-pro-max/",
-            "china": "https://www.apple.com.cn/newsroom/2025/09/apple-unveils-iphone-17-pro-and-iphone-17-pro-max-cn/",
-            "usa": "https://www.apple.com/newsroom/2025/09/apple-unveils-iphone-17-pro-and-iphone-17-pro-max/",
+        "prices": {
+            "256 GB": Decimal("1099"),
+            "512 GB": Decimal("1299"),
+            "1 TB": Decimal("1499"),
         },
     },
     "17promax": {
         "label": "iPhone 17 Pro Max",
-        "storage": "256 GB",
-        "prices": {"uae": Decimal("5099"), "china": Decimal("9999"), "usa": Decimal("1199")},
-        "sources": {
-            "uae": "https://www.apple.com/ae/newsroom/2025/09/apple-unveils-iphone-17-pro-and-iphone-17-pro-max/",
-            "china": "https://www.apple.com.cn/newsroom/2025/09/apple-unveils-iphone-17-pro-and-iphone-17-pro-max-cn/",
-            "usa": "https://www.apple.com/newsroom/2025/09/apple-unveils-iphone-17-pro-and-iphone-17-pro-max/",
+        "prices": {
+            "256 GB": Decimal("1199"),
+            "512 GB": Decimal("1399"),
+            "1 TB": Decimal("1599"),
+            "2 TB": Decimal("1999"),
         },
     },
     "18pro": {
         "label": "iPhone 18 Pro",
-        "storage": "256 GB",
-        "prices": {"uae": Decimal("5099"), "china": Decimal("9999"), "usa": Decimal("1199")},
-        "sources": {
-            "uae": "https://www.apple.com/ae/shop/buy-iphone/iphone-18-pro",
-            "china": "https://www.apple.com.cn/shop/buy-iphone/iphone-18-pro",
-            "usa": "https://www.apple.com/shop/buy-iphone/iphone-18-pro",
+        "prices": {
+            "256 GB": Decimal("1199"),
+            "512 GB": Decimal("1399"),
+            "1 TB": Decimal("1799"),
+            "2 TB": Decimal("2399"),
         },
     },
     "18promax": {
         "label": "iPhone 18 Pro Max",
-        "storage": "256 GB",
-        "prices": {"uae": Decimal("5499"), "china": Decimal("10999"), "usa": Decimal("1299")},
-        "sources": {
-            "uae": "https://www.apple.com/ae/newsroom/2026/09/apple-debuts-iphone-18-pro-and-iphone-18-pro-max/",
-            "china": "https://www.apple.com.cn/shop/buy-iphone/iphone-18-pro",
-            "usa": "https://www.apple.com/shop/buy-iphone/iphone-18-pro",
+        "prices": {
+            "256 GB": Decimal("1299"),
+            "512 GB": Decimal("1499"),
+            "1 TB": Decimal("1899"),
+            "2 TB": Decimal("2499"),
         },
     },
 }
@@ -147,31 +120,27 @@ TEXT = {
         "weight": "Введите общий вес товара в килограммах:",
         "region": "Выберите регион покупки iPhone:",
         "model": "Выберите модель iPhone:",
-        "iphone_weight": "Введите вес телефона вместе с упаковкой в килограммах (например, 0,5):",
+        "storage": "Выберите объём памяти:",
         "invalid": "Введите корректное число больше нуля.",
         "cancel": "Расчёт отменён. Отправьте /start, чтобы начать заново.",
-        "again": "Нажмите «Новый расчёт 🔄», чтобы начать следующий расчёт.",
+        "again": "Выберите действие кнопками ниже.",
         "new_calc": "Новый расчёт 🔄",
         "back_menu": "Главное меню 🏠",
-        "limit": "Беспошлинный лимит: {value} $ 📦",
+        "limit": "Беспошлинный лимит: {value} $",
         "excess": "Сумма превышения: {value} $",
-        "rate": "Ставка прототипа: 30%, минимум 3 $ за кг",
-        "payment": "Предварительный таможенный платёж: {value} $ 💰",
-        "no_payment": "По введённым данным превышения лимита нет.",
-        "result_title": "РЕЗУЛЬТАТ CUSTOMSUZ 🧾",
-        "warning_air": "Для авиабагажа лимит может не применяться, если пребывание за границей было менее 3 календарных дней.",
-        "warning_land": "Для поездного, речного и автомобильного ввоза лимит может не применяться, если пребывание за границей было менее 2 календарных дней.",
-        "warning_courier": "Лимит 200 $ общий на одного получателя за календарный месяц. В расчёте предполагается, что он ещё не использован.",
-        "warning_post": "В расчёте предполагается, что лимит международной почты 100 $ доступен полностью.",
-        "warning_general": "Расчёт предварительный. Окончательную сумму определяет таможня.",
-        "iphone_price_line": "Цена Apple в регионе: {value} $",
-        "iphone_markup": "Добавлено к цене: 100 $",
-        "iphone_estimated": "Расчётная стоимость для калькулятора: {value} $",
-        "iphone_note": "Цена взята из официального прайс-листа Apple для базовой памяти {storage}, переведена в доллары по справочному курсу от {fx_date}. К цене добавлено 100 $. Это ориентир, не официальная таможенная оценка.",
-        "iphone_not_available": "Официальная цена этой модели пока не опубликована Apple. Выберите доступную модель.",
-        "source": "Источник цены: {url}",
-        "fx_note": "Курс для перевода: 1 USD = {rate} {currency}.",
-        "not_number": "Не удалось распознать число. Пример: 0,5",
+        "rate": "Расчётная ставка прототипа: 30%",
+        "general_rate": "Расчётная ставка прототипа: 30%, минимум 3 $ за кг",
+        "payment": "Предварительный таможенный платёж: {value} $",
+        "no_payment": "Превышения беспошлинного лимита нет.",
+        "result_title": "РЕЗУЛЬТАТ CUSTOMSUZ",
+        "warning_air": "Важно: для авиабагажа могут действовать условия по сроку пребывания за границей.",
+        "warning_land": "Важно: для наземного и железнодорожного ввоза могут действовать условия по сроку пребывания за границей.",
+        "warning_courier": "Расчёт предполагает, что месячный лимит получателя не использован.",
+        "warning_post": "Расчёт предполагает, что лимит международной почты доступен полностью.",
+        "warning_general": "Расчёт предварительный. Итоговую сумму определяет таможня.",
+        "iphone_value": "Таможенная стоимость: {value} $",
+        "iphone_not_available": "Для этой модели пока нет настроенных цен. Выберите другую модель.",
+        "not_number": "Не удалось распознать число. Например: 0,5",
         "language_prompt": "Выберите язык:",
     },
     "uz": {
@@ -188,32 +157,28 @@ TEXT = {
         "post": "✉️ Xalqaro pochta",
         "price": "Tovarning bojxona qiymatini AQSh dollarida kiriting:",
         "weight": "Tovarning umumiy og‘irligini kilogrammda kiriting:",
-        "iphone_weight": "Telefon qadoq bilan birga og‘irligini kg da kiriting (masalan, 0,5):",
         "region": "iPhone xarid qilingan hududni tanlang:",
         "model": "iPhone modelini tanlang:",
+        "storage": "Xotira hajmini tanlang:",
         "invalid": "Noldan katta to‘g‘ri son kiriting.",
         "cancel": "Hisoblash bekor qilindi. Qayta boshlash uchun /start yuboring.",
-        "again": "Yangi hisoblash uchun «Yangi hisoblash 🔄» tugmasini bosing.",
+        "again": "Quyidagi tugmalardan birini tanlang.",
         "new_calc": "Yangi hisoblash 🔄",
         "back_menu": "Bosh menyu 🏠",
-        "limit": "Bojsiz limit: {value} $ 📦",
+        "limit": "Bojsiz limit: {value} $",
         "excess": "Limitdan oshgan summa: {value} $",
-        "rate": "Prototip stavkasi: 30%, har kg uchun kamida 3 $",
-        "payment": "Dastlabki bojxona to‘lovi: {value} $ 💰",
-        "no_payment": "Kiritilgan ma’lumotlar bo‘yicha limitdan oshmagan.",
-        "result_title": "CUSTOMSUZ NATIJASI 🧾",
-        "warning_air": "Chet elda 3 kalendar kundan kam bo‘linganda samolyot bagaji uchun limit qo‘llanmasligi mumkin.",
-        "warning_land": "Chet elda 2 kalendar kundan kam bo‘linganda poyezd, suv yoki avtomobil orqali olib kirishda limit qo‘llanmasligi mumkin.",
-        "warning_courier": "200 $ limit bir kalendar oyida bir oluvchiga umumiy qo‘llanadi. Hisobda limit hali ishlatilmagan deb olinadi.",
-        "warning_post": "Hisobda xalqaro pochta uchun 100 $ limit to‘liq mavjud deb olinadi.",
+        "rate": "Hisoblash stavkasi (prototip): 30%",
+        "general_rate": "Hisoblash stavkasi (prototip): 30%, har kg uchun kamida 3 $",
+        "payment": "Dastlabki bojxona to‘lovi: {value} $",
+        "no_payment": "Bojsiz limitdan oshmagan.",
+        "result_title": "CUSTOMSUZ NATIJASI",
+        "warning_air": "Muhim: samolyot bagaji uchun chet elda bo‘lish muddatiga oid shartlar qo‘llanishi mumkin.",
+        "warning_land": "Muhim: quruqlik va temiryo‘l orqali olib kirishda chet elda bo‘lish muddatiga oid shartlar qo‘llanishi mumkin.",
+        "warning_courier": "Hisobda oluvchining oylik limiti ishlatilmagan deb olinadi.",
+        "warning_post": "Hisobda xalqaro pochta limiti to‘liq mavjud deb olinadi.",
         "warning_general": "Hisob-kitob dastlabki. Yakuniy summani bojxona organi belgilaydi.",
-        "iphone_price_line": "Apple hududidagi narx: {value} $",
-        "iphone_markup": "Narxga qo‘shildi: 100 $",
-        "iphone_estimated": "Hisoblash uchun qiymat: {value} $",
-        "iphone_note": "Narx Apple rasmiy sahifasidagi {storage} xotirali boshlang‘ich konfiguratsiyadan olindi, {fx_date} kungi ma’lumot kursida dollarga aylantirildi. Ustiga 100 $ qo‘shildi. Bu taxminiy ko‘rsatkich, rasmiy bojxona bahosi emas.",
-        "iphone_not_available": "Apple ushbu model uchun rasmiy narxni hali e’lon qilmagan. Mavjud modelni tanlang.",
-        "source": "Narx manbasi: {url}",
-        "fx_note": "Konvertatsiya kursi: 1 USD = {rate} {currency}.",
+        "iphone_value": "Bojxona qiymati: {value} $",
+        "iphone_not_available": "Bu model uchun narx hali sozlanmagan. Boshqa modelni tanlang.",
         "not_number": "Sonni aniqlab bo‘lmadi. Masalan: 0,5",
         "language_prompt": "Tilni tanlang:",
     },
@@ -224,19 +189,13 @@ def D(value):
 
 def format_number(value):
     value = D(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    if value == value.to_integral():
-        raw = str(int(value))
-    else:
-        raw = f"{value:.2f}".rstrip("0").rstrip(".").replace(".", ",")
-    if "," in raw:
-        whole, frac = raw.split(",", 1)
-    else:
-        whole, frac = raw, None
+    raw = f"{value:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+    whole, sep, frac = raw.partition(",")
     sign = ""
     if whole.startswith("-"):
         sign, whole = "-", whole[1:]
     whole = f"{int(whole):,}".replace(",", " ")
-    return sign + whole + ("," + frac if frac else "")
+    return sign + whole + (sep + frac if sep else "")
 
 def parse_decimal(value):
     cleaned = value.strip().replace(" ", "").replace(",", ".")
@@ -257,118 +216,165 @@ def keyboard(items, columns=1):
         kb.row(*row)
     return kb
 
-def show_language(chat_id):
+def get_user(message):
+    return users.get(message.from_user.id)
+
+def send_language(chat_id):
     bot.send_message(
-        chat_id,
-        TEXT["ru"]["welcome"],
+        chat_id, TEXT["ru"]["welcome"],
         reply_markup=keyboard(["Русский", "O‘zbekcha"], columns=2)
     )
 
-def show_main_menu(chat_id, lang):
-    kb = keyboard([
-        TEXT[lang]["general"],
-        TEXT[lang]["iphone"],
-        TEXT[lang]["language"],
-    ])
-    bot.send_message(chat_id, TEXT[lang]["main_menu"], reply_markup=kb)
+def show_main_menu(chat_id, user):
+    lang = user["lang"]
+    user["step"] = "main_menu"
+    bot.send_message(
+        chat_id, TEXT[lang]["main_menu"],
+        reply_markup=keyboard([
+            TEXT[lang]["general"], TEXT[lang]["iphone"], TEXT[lang]["language"]
+        ])
+    )
 
-def show_methods(chat_id, lang, step):
-    user = users[chat_id]
+def show_methods(chat_id, user, step):
+    lang = user["lang"]
     user["step"] = step
     bot.send_message(
-        chat_id,
-        TEXT[lang]["method"],
+        chat_id, TEXT[lang]["method"],
         reply_markup=keyboard([TEXT[lang][m] for m in METHODS])
     )
 
-def method_from_text(text, lang):
+def method_from_text(value, lang):
     for method in METHODS:
-        if text == TEXT[lang][method]:
+        if value == TEXT[lang][method]:
             return method
     return None
 
-def calculate(method, price, weight):
+def calculate_general(method, price, weight):
     limit = DUTY_FREE_LIMITS[method]
     excess = max(Decimal("0"), price - limit)
     if excess <= 0:
         return limit, excess, Decimal("0")
-    percent_payment = excess * DUTY_RATE
-    minimum_payment = weight * MIN_PAYMENT_PER_KG
-    return limit, excess, max(percent_payment, minimum_payment)
+    return limit, excess, max(excess * DUTY_RATE, weight * MIN_PAYMENT_PER_KG)
 
-def get_iphone_price_usd(region_key, model_key):
-    model = IPHONE_MODELS[model_key]
-    currency = REGIONS[region_key]["currency"]
-    local_price = model["prices"][region_key]
-    if currency == "USD":
-        base_usd = local_price
-    else:
-        base_usd = local_price / FX[currency]
-    return base_usd.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), local_price, currency
+def calculate_iphone(method, customs_value):
+    # No weight prompt in the iPhone flow. This prototype therefore
+    # applies the percentage calculation only. Verify legal treatment
+    # of any per-kg minimum before public launch.
+    limit = DUTY_FREE_LIMITS[method]
+    excess = max(Decimal("0"), customs_value - limit)
+    return limit, excess, excess * DUTY_RATE
 
-def show_regions(chat_id, lang):
-    buttons = [REGIONS[key]["label"] for key in REGIONS]
-    bot.send_message(chat_id, TEXT[lang]["region"], reply_markup=keyboard(buttons, columns=2))
-    users[chat_id]["step"] = "iphone_region"
+def get_iphone_price_usd(region_key, model_key, storage):
+    # region_key is intentionally not used for pricing: all regions share
+    # the same USD reference price, as requested.
+    return IPHONE_MODELS[model_key]["prices"][storage]
 
-def show_models(chat_id, lang):
+def show_regions(chat_id, user):
+    lang = user["lang"]
+    user["step"] = "iphone_region"
+    bot.send_message(
+        chat_id, TEXT[lang]["region"],
+        reply_markup=keyboard([REGIONS[k]["label"] for k in REGIONS], columns=2)
+    )
+
+def show_models(chat_id, user):
+    lang = user["lang"]
+    user["step"] = "iphone_model"
     model_keys = ["17e", "17", "17pro", "17promax", "18pro", "18promax"]
     labels = [IPHONE_MODELS[k]["label"] for k in model_keys]
+    note = (
+        "\n\nОбычные iPhone 18 и 18e пока не добавлены."
+        if lang == "ru" else
+        "\n\nOddiy iPhone 18 va 18e hozircha qo‘shilmagan."
+    )
+    bot.send_message(chat_id, TEXT[lang]["model"] + note, reply_markup=keyboard(labels, 2))
+
+def show_storage(chat_id, user):
+    lang = user["lang"]
+    model = IPHONE_MODELS[user["model"]]
+    user["step"] = "iphone_storage"
+    storage_options = list(model["prices"].keys())
     bot.send_message(
         chat_id,
-        TEXT[lang]["model"] + "\n\nВ каталоге пока нет официальных цен на обычные iPhone 18 и 18e."
-        if lang == "ru" else
-        TEXT[lang]["model"] + "\n\nOddiy iPhone 18 va 18e uchun hozircha rasmiy narx yo‘q.",
-        reply_markup=keyboard(labels, columns=2)
+        TEXT[lang]["storage"],
+        reply_markup=keyboard(storage_options, columns=2)
     )
-    users[chat_id]["step"] = "iphone_model"
 
-def show_iphone_methods(chat_id, lang):
-    show_methods(chat_id, lang, "iphone_method")
+def show_iphone_result(chat_id, user):
+    lang = user["lang"]
+    method = user["method"]
+    price = user["iphone_price"]
+    limit, excess, payment = calculate_iphone(method, price)
+    model = IPHONE_MODELS[user["model"]]
+    region = REGIONS[user["region"]]["label"]
 
-def finish_result(chat_id, lang, result):
-    kb = keyboard([TEXT[lang]["new_calc"], TEXT[lang]["back_menu"]], columns=1)
-    bot.send_message(chat_id, result, reply_markup=kb)
-    users[chat_id] = {"lang": lang, "step": "after_result"}
+    lines = [
+        f"{TEXT[lang]['result_title']}",
+        "",
+        f"{model['label']} — {user['storage']}",
+        f"{region}",
+        TEXT[lang][method],
+        TEXT[lang]["iphone_value"].format(value=format_number(price)),
+        "",
+        TEXT[lang]["limit"].format(value=format_number(limit)),
+    ]
+    if excess > 0:
+        lines.extend([
+            TEXT[lang]["excess"].format(value=format_number(excess)),
+            TEXT[lang]["rate"],
+            TEXT[lang]["payment"].format(value=format_number(payment)),
+        ])
+    else:
+        lines.append(TEXT[lang]["no_payment"])
+
+    lines.extend(["", TEXT[lang]["warning_general"]])
+    bot.send_message(
+        chat_id, "\n".join(lines),
+        reply_markup=keyboard([TEXT[lang]["new_calc"], TEXT[lang]["back_menu"]])
+    )
+    user.clear()
+    user.update({"lang": lang, "step": "after_result"})
 
 def add_method_warning(result, method, lang):
-    if method == "air":
-        result += "\n\n" + TEXT[lang]["warning_air"]
-    elif method in ("rail", "road"):
-        result += "\n\n" + TEXT[lang]["warning_land"]
-    elif method == "courier":
-        result += "\n\n" + TEXT[lang]["warning_courier"]
-    elif method == "post":
-        result += "\n\n" + TEXT[lang]["warning_post"]
-    return result
+    warning_key = {
+        "air": "warning_air",
+        "rail": "warning_land",
+        "road": "warning_land",
+        "courier": "warning_courier",
+        "post": "warning_post",
+    }[method]
+    return result + "\n\n" + TEXT[lang][warning_key]
 
 @bot.message_handler(commands=["start"])
 def start(message):
-    users[message.chat.id] = {"step": "language"}
-    show_language(message.chat.id)
+    users[message.from_user.id] = {"step": "language"}
+    send_language(message.chat.id)
 
 @bot.message_handler(commands=["cancel"])
 def cancel(message):
-    users.pop(message.chat.id, None)
+    user = users.get(message.from_user.id)
+    lang = user.get("lang", "ru") if user else "ru"
+    users.pop(message.from_user.id, None)
     bot.send_message(
-        message.chat.id,
-        "Расчёт отменён. Отправьте /start, чтобы начать заново.",
+        message.chat.id, TEXT[lang]["cancel"],
         reply_markup=types.ReplyKeyboardRemove()
     )
 
-@bot.message_handler(func=lambda m: m.text in ["Русский", "O‘zbekcha"])
+@bot.message_handler(func=lambda m: bool(m.text) and m.text.strip() in ["Русский", "O‘zbekcha"] and users.get(m.from_user.id, {}).get("step") == "language")
 def choose_language(message):
-    lang = "ru" if message.text == "Русский" else "uz"
-    users[message.chat.id] = {"lang": lang, "step": "main_menu"}
-    show_main_menu(message.chat.id, lang)
+    lang = "ru" if message.text.strip() == "Русский" else "uz"
+    users[message.from_user.id] = {"lang": lang, "step": "main_menu"}
+    show_main_menu(message.chat.id, users[message.from_user.id])
 
 @bot.message_handler(func=lambda m: True)
 def handle_message(message):
-    chat_id = message.chat.id
     if not message.text:
         return
-    text = message.text.strip()
-    user = users.get(chat_id)
+
+    chat_id = message.chat.id
+    user_id = message.from_user.id
+    value = message.text.strip()
+    user = users.get(user_id)
 
     if not user:
         bot.send_message(chat_id, "Отправьте /start")
@@ -376,60 +382,56 @@ def handle_message(message):
 
     lang = user.get("lang", "ru")
 
-    if text == "/start":
+    if value == "/start":
         start(message)
         return
-    if text == "/cancel":
+    if value == "/cancel":
         cancel(message)
         return
 
     if user["step"] == "language":
-        bot.send_message(chat_id, TEXT["ru"]["language_prompt"], reply_markup=keyboard(["Русский", "O‘zbekcha"], columns=2))
+        bot.send_message(
+            chat_id, TEXT["ru"]["language_prompt"],
+            reply_markup=keyboard(["Русский", "O‘zbekcha"], 2)
+        )
         return
 
     if user["step"] == "main_menu":
-        if text == TEXT[lang]["general"]:
-            show_methods(chat_id, lang, "general_method")
-            return
-        if text == TEXT[lang]["iphone"]:
-            show_regions(chat_id, lang)
-            return
-        if text == TEXT[lang]["language"]:
-            users[chat_id] = {"step": "language"}
-            show_language(chat_id)
-            return
-        show_main_menu(chat_id, lang)
+        if value == TEXT[lang]["general"]:
+            show_methods(chat_id, user, "general_method")
+        elif value == TEXT[lang]["iphone"]:
+            show_regions(chat_id, user)
+        elif value == TEXT[lang]["language"]:
+            user.clear()
+            user["step"] = "language"
+            send_language(chat_id)
+        else:
+            show_main_menu(chat_id, user)
         return
 
     if user["step"] == "after_result":
-        if text == TEXT[lang]["new_calc"]:
-            show_main_menu(chat_id, lang)
-            users[chat_id]["step"] = "main_menu"
-            return
-        if text == TEXT[lang]["back_menu"]:
-            show_main_menu(chat_id, lang)
-            users[chat_id]["step"] = "main_menu"
-            return
-        bot.send_message(chat_id, TEXT[lang]["again"])
+        if value in (TEXT[lang]["new_calc"], TEXT[lang]["back_menu"]):
+            show_main_menu(chat_id, user)
+        else:
+            bot.send_message(chat_id, TEXT[lang]["again"])
         return
 
     if user["step"] in ("general_method", "iphone_method"):
-        method = method_from_text(text, lang)
+        method = method_from_text(value, lang)
         if not method:
-            bot.send_message(chat_id, TEXT[lang]["method"], reply_markup=keyboard([TEXT[lang][m] for m in METHODS]))
+            show_methods(chat_id, user, user["step"])
             return
         user["method"] = method
         if user["step"] == "general_method":
             user["step"] = "general_price"
             bot.send_message(chat_id, TEXT[lang]["price"])
         else:
-            user["step"] = "iphone_weight"
-            bot.send_message(chat_id, TEXT[lang]["iphone_weight"])
+            show_iphone_result(chat_id, user)
         return
 
     if user["step"] == "general_price":
         try:
-            price = parse_decimal(text)
+            price = parse_decimal(value)
             if price > Decimal("100000000"):
                 raise InvalidOperation
         except (InvalidOperation, ValueError):
@@ -442,7 +444,7 @@ def handle_message(message):
 
     if user["step"] == "general_weight":
         try:
-            weight = parse_decimal(text)
+            weight = parse_decimal(value)
             if weight > Decimal("100000"):
                 raise InvalidOperation
         except (InvalidOperation, ValueError):
@@ -451,139 +453,63 @@ def handle_message(message):
 
         method = user["method"]
         price = user["price"]
-        limit, excess, payment = calculate(method, price, weight)
-
-        if lang == "ru":
-            result = (
-                f"{TEXT[lang]['result_title']}\n\n"
-                f"Способ ввоза: {TEXT[lang][method]}\n"
-                f"Стоимость товара: {format_number(price)} $ 💵\n"
-                f"Вес: {format_number(weight)} кг ⚖️\n\n"
-                f"Беспошлинный лимит: {format_number(limit)} $ 📦\n"
-            )
-        else:
-            result = (
-                f"{TEXT[lang]['result_title']}\n\n"
-                f"Olib kirish usuli: {TEXT[lang][method]}\n"
-                f"Tovar qiymati: {format_number(price)} $ 💵\n"
-                f"Og‘irligi: {format_number(weight)} kg ⚖️\n\n"
-                f"Bojsiz limit: {format_number(limit)} $ 📦\n"
-            )
-
+        limit, excess, payment = calculate_general(method, price, weight)
+        lines = [
+            TEXT[lang]["result_title"], "",
+            f"{TEXT[lang][method]}",
+            f"{'Стоимость товара' if lang == 'ru' else 'Tovar qiymati'}: {format_number(price)} $",
+            f"{'Вес' if lang == 'ru' else 'Og‘irligi'}: {format_number(weight)} {'кг' if lang == 'ru' else 'kg'}",
+            "",
+            TEXT[lang]["limit"].format(value=format_number(limit)),
+        ]
         if excess > 0:
-            result += (
-                f"{TEXT[lang]['excess'].format(value=format_number(excess))}\n"
-                f"{TEXT[lang]['rate']}\n"
-                f"{TEXT[lang]['payment'].format(value=format_number(payment))}\n"
-            )
+            lines.extend([
+                TEXT[lang]["excess"].format(value=format_number(excess)),
+                TEXT[lang]["general_rate"],
+                TEXT[lang]["payment"].format(value=format_number(payment)),
+            ])
         else:
-            result += TEXT[lang]["no_payment"] + "\n"
-
-        result = add_method_warning(result, method, lang)
+            lines.append(TEXT[lang]["no_payment"])
+        result = add_method_warning("\n".join(lines), method, lang)
         result += "\n\n" + TEXT[lang]["warning_general"]
-        finish_result(chat_id, lang, result)
+        bot.send_message(
+            chat_id, result,
+            reply_markup=keyboard([TEXT[lang]["new_calc"], TEXT[lang]["back_menu"]])
+        )
+        user.clear()
+        user.update({"lang": lang, "step": "after_result"})
         return
 
     if user["step"] == "iphone_region":
-        region_key = None
-        for key, region in REGIONS.items():
-            if text == region["label"]:
-                region_key = key
-                break
+        region_key = next((k for k, r in REGIONS.items() if value == r["label"]), None)
         if not region_key:
-            show_regions(chat_id, lang)
+            show_regions(chat_id, user)
             return
         user["region"] = region_key
-        show_models(chat_id, lang)
+        show_models(chat_id, user)
         return
 
     if user["step"] == "iphone_model":
-        model_key = None
-        for key, model in IPHONE_MODELS.items():
-            if text == model["label"]:
-                model_key = key
-                break
+        model_key = next((k for k, m in IPHONE_MODELS.items() if value == m["label"]), None)
         if not model_key:
-            bot.send_message(chat_id, TEXT[lang]["iphone_not_available"])
-            show_models(chat_id, lang)
+            show_models(chat_id, user)
             return
         user["model"] = model_key
-        base_usd, local_price, currency = get_iphone_price_usd(user["region"], model_key)
-        estimated_price = base_usd + IPHONE_MARKUP_USD
-        user["iphone_base_usd"] = base_usd
-        user["iphone_price"] = estimated_price
-        user["iphone_local_price"] = local_price
-        user["iphone_currency"] = currency
-        user["step"] = "iphone_method"
-        bot.send_message(
-            chat_id,
-            (
-                f"{IPHONE_MODELS[model_key]['label']} — {IPHONE_MODELS[model_key]['storage']}\n"
-                f"{TEXT[lang]['iphone_price_line'].format(value=format_number(base_usd))}\n"
-                f"{TEXT[lang]['iphone_markup']}\n"
-                f"{TEXT[lang]['iphone_estimated'].format(value=format_number(estimated_price))}\n\n"
-                f"{TEXT[lang]['iphone_note'].format(storage=IPHONE_MODELS[model_key]['storage'], fx_date=FX_DATE)}\n"
-                f"{TEXT[lang]['fx_note'].format(rate=format_number(FX[currency]), currency=currency)}\n"
-                f"{TEXT[lang]['source'].format(url=IPHONE_MODELS[model_key]['sources'][user['region']])}"
-            )
-        )
-        show_iphone_methods(chat_id, lang)
+        show_storage(chat_id, user)
         return
 
-    if user["step"] == "iphone_weight":
-        try:
-            weight = parse_decimal(text)
-            if weight > Decimal("100"):
-                raise InvalidOperation
-        except (InvalidOperation, ValueError):
-            bot.send_message(chat_id, TEXT[lang]["invalid"])
-            return
-
-        method = user["method"]
-        price = user["iphone_price"]
-        limit, excess, payment = calculate(method, price, weight)
+    if user["step"] == "iphone_storage":
         model = IPHONE_MODELS[user["model"]]
-        region = REGIONS[user["region"]]["label"]
-
-        if lang == "ru":
-            result = (
-                f"{TEXT[lang]['result_title']}\n\n"
-                f"Раздел: iPhone 📱\n"
-                f"Модель: {model['label']} ({model['storage']})\n"
-                f"Регион покупки: {region}\n"
-                f"Способ ввоза: {TEXT[lang][method]}\n"
-                f"Цена Apple в USD: {format_number(user['iphone_base_usd'])} $\n"
-                f"Добавлено: 100 $\n"
-                f"Расчётная стоимость: {format_number(price)} $ 💵\n"
-                f"Вес с упаковкой: {format_number(weight)} кг ⚖️\n\n"
-                f"Беспошлинный лимит: {format_number(limit)} $ 📦\n"
-            )
-        else:
-            result = (
-                f"{TEXT[lang]['result_title']}\n\n"
-                f"Bo‘lim: iPhone 📱\n"
-                f"Model: {model['label']} ({model['storage']})\n"
-                f"Xarid hududi: {region}\n"
-                f"Olib kirish usuli: {TEXT[lang][method]}\n"
-                f"Apple narxi USD: {format_number(user['iphone_base_usd'])} $\n"
-                f"Qo‘shildi: 100 $\n"
-                f"Hisoblash qiymati: {format_number(price)} $ 💵\n"
-                f"Qadoq bilan og‘irligi: {format_number(weight)} kg ⚖️\n\n"
-                f"Bojsiz limit: {format_number(limit)} $ 📦\n"
-            )
-
-        if excess > 0:
-            result += (
-                f"{TEXT[lang]['excess'].format(value=format_number(excess))}\n"
-                f"{TEXT[lang]['rate']}\n"
-                f"{TEXT[lang]['payment'].format(value=format_number(payment))}\n"
-            )
-        else:
-            result += TEXT[lang]["no_payment"] + "\n"
-
-        result = add_method_warning(result, method, lang)
-        result += "\n\n" + TEXT[lang]["warning_general"]
-        finish_result(chat_id, lang, result)
+        if value not in model["prices"]:
+            show_storage(chat_id, user)
+            return
+        user["storage"] = value
+        base_usd = get_iphone_price_usd(user["region"], user["model"], value)
+        # Internal +$100 adjustment is included in customs value and is
+        # deliberately not disclosed as a separate line to the customer.
+        user["iphone_price"] = base_usd + IPHONE_MARKUP_USD
+        user["step"] = "iphone_method"
+        show_methods(chat_id, user, "iphone_method")
         return
 
     bot.send_message(chat_id, "Отправьте /start")
