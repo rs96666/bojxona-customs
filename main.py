@@ -5,9 +5,9 @@
 
 ВАЖНО (не подтверждено официально — проверить перед публичным запуском):
 - Цены iPhone (особенно 17e, 18 Pro, 18 Pro Max) — справочные, из вашей таблицы.
-- Ставки по автомобилям (CAR_RULES) взяты из вторичных источников,
-  которые расходятся между собой. Всё, что не подтверждено, стоит None
-  и бот честно пишет "ставка не подтверждена" вместо выдуманного числа.
+- Ставки по автомобилям (CAR_DUTY, CAR_UTIL_BRV, CAR_FEE_SCALE) взяты из
+  открытых источников, официальным документом не заверены. Ячейки, где
+  источники расходятся (None), бот не считает и пишет "ставка не подтверждена".
 """
 
 import html as html_lib
@@ -130,35 +130,41 @@ IPHONE_MODELS = {
 MODEL_ORDER = ["17", "17e", "17pro", "17promax", "18pro", "18promax"]
 
 # ------------------------------------------------------------
-# АВТОМОБИЛИ. НЕ ПОДТВЕРЖДЕНО ОФИЦИАЛЬНО.
-# None = ставка не подтверждена, бот её не считает.
-# Заменить значения после сверки с официальным документом.
+# АВТОМОБИЛИ. Ставки из открытых источников (справочные сайты, СМИ):
+# официальным документом не заверены. Ячейки, по которым источники
+# расходятся или данных нет, оставлены None — бот не выдумывает их.
+# Акциз на легковые авто отменён с 01.08.2020, в расчёте его нет.
 # ------------------------------------------------------------
-BRV_UZS_DEFAULT = Decimal("440000")  # БРВ, сум (источники: 412 000 и 440 000)
-CAR_VAT_RATE = Decimal("0.12")
-CAR_FEE_BRV = Decimal("2.5")  # таможенный сбор за оформление, в БРВ
+BRV_UZS_DEFAULT = Decimal("440000")  # БРВ с 01.09.2026, сум
+CAR_VAT_RATE = Decimal("0.12")       # НДС от (стоимость + пошлина)
 
-# Пошлина: (процент от стоимости, $ за 1 см³).
-# Для "new" надбавка зависит от объёма: (верхняя граница см³, $/см³).
-CAR_RULES = {
-    "petrol": {
-        "new": {  # до 1 года
-            "percent": Decimal("0.15"),
-            "per_cc": [
-                (Decimal("1000"), Decimal("0.4")),
-                (Decimal("1500"), Decimal("0.6")),
-                (Decimal("1800"), Decimal("0.8")),
-                (None, Decimal("1.0")),
-            ],
-        },
-        "mid": None,  # 1–3 года: источники расходятся (1.8–3.0 / 2.5)
-        "old": {  # старше 3 лет
-            "percent": Decimal("0.40"),
-            "per_cc": [(None, Decimal("3.0"))],
-        },
+# Пошлина: процент от стоимости + $ за 1 см³ (по объёму; граница — в меньшую
+# ставку). Для бензина, дизеля, газа и гибрида (ДВС) — общая таблица.
+# Электро: 0%.
+CAR_DUTY = {
+    "new": {  # до 1 года
+        "percent": Decimal("0.15"),
+        "per_cc": [
+            (Decimal("1000"), Decimal("0.4")),
+            (Decimal("1500"), Decimal("0.6")),
+            (Decimal("1800"), Decimal("0.8")),
+            (Decimal("3000"), Decimal("1.0")),
+            (None, None),  # свыше 3000 см³: ставка не подтверждена
+        ],
     },
-    "diesel": {"new": None, "mid": None, "old": None},
-    "hybrid": {"new": None, "mid": None, "old": None},
+    "mid": {  # от 1 до 3 лет
+        "percent": Decimal("0.30"),
+        "per_cc": [
+            (Decimal("1000"), Decimal("1.8")),
+            (Decimal("1500"), Decimal("2.0")),
+            (Decimal("3000"), Decimal("2.5")),
+            (None, Decimal("3.0")),
+        ],
+    },
+    "old": {  # старше 3 лет
+        "percent": Decimal("0.40"),
+        "per_cc": [(None, Decimal("3.0"))],
+    },
 }
 # Утильсбор в БРВ: (верхняя граница см³, БРВ). None = не подтверждено.
 CAR_UTIL_BRV = {
@@ -166,15 +172,30 @@ CAR_UTIL_BRV = {
         (Decimal("1000"), Decimal("30")),
         (Decimal("2000"), Decimal("120")),
         (Decimal("3000"), Decimal("180")),
-        (Decimal("3500"), Decimal("240")),
-        (None, None),
+        (Decimal("3500"), None),  # источники расходятся (180 / 240)
+        (None, Decimal("300")),
     ],
-    "old": [  # старше 3 лет: подтверждено только 1000–2000 см³
-        (Decimal("1000"), None),
+    "old": [  # старше 3 лет
+        (Decimal("1000"), Decimal("90")),
         (Decimal("2000"), Decimal("210")),
-        (None, None),
+        (Decimal("3000"), Decimal("330")),
+        (Decimal("3500"), Decimal("390")),
+        (None, Decimal("480")),
     ],
 }
+CAR_UTIL_BRV_EV = {"young": Decimal("120"), "old": Decimal("210")}
+# Сбор за таможенное оформление в БРВ по заявленной стоимости, $.
+CAR_FEE_SCALE = [
+    (Decimal("10000"), Decimal("1")),
+    (Decimal("20000"), Decimal("1.5")),
+    (Decimal("40000"), Decimal("2.5")),
+    (Decimal("60000"), Decimal("4")),
+    (Decimal("100000"), Decimal("7")),
+    (Decimal("200000"), Decimal("10")),
+    (Decimal("500000"), Decimal("15")),
+    (Decimal("1000000"), Decimal("20")),
+    (None, Decimal("25")),
+]
 
 # ============================================================
 # ТЕКСТЫ
@@ -259,13 +280,16 @@ TEXT = {
         "age_mid": "от 1 до 3 лет",
         "age_old": "старше 3 лет",
         "car_duty": "Таможенная пошлина",
+        "car_duty_pct": "• {pct}% от стоимости: {value} $",
+        "car_duty_cc": "• {volume} см³ × {rate} $ за 1 см³: {value} $",
         "car_vat": "НДС 12%",
         "car_util": "Утилизационный сбор ({brv} БРВ)",
         "car_fee": "Таможенный сбор ({brv} БРВ)",
         "car_unconfirmed_item": "ставка не подтверждена",
         "car_total": "Итого (только подтверждённые части): {value} 💰",
+        "car_total_all": "Итого: {value} 💰",
         "car_missing": "Не вошло в итог: {items}.",
-        "car_unverified": "Ставки по автомобилям не подтверждены официальными источниками. Расчёт ориентировочный — перед оформлением уточните сумму в таможне. ⚠️",
+        "car_unverified": "Расчёт выполнен по ставкам из открытых источников, официально они не заверены. Сумма ориентировочная: точный расчёт сделает таможня по коду ТН ВЭД (tarif.customs.uz). ⚠️",
         "car_brv_note": "БРВ: {brv} сум · Курс: {rate}",
         "car_rate_unknown": "Курс доллара недоступен, поэтому суммы в БРВ показаны в сумах.",
         "sum": "сум",
@@ -348,13 +372,16 @@ TEXT = {
         "age_mid": "1 йилдан 3 йилгача",
         "age_old": "3 йилдан катта",
         "car_duty": "Божхона божи",
+        "car_duty_pct": "• Қийматнинг {pct}%: {value} $",
+        "car_duty_cc": "• {volume} см³ × {rate} $ (1 см³ учун): {value} $",
         "car_vat": "ҚҚС 12%",
         "car_util": "Утилизация йиғими ({brv} БҲМ)",
         "car_fee": "Божхона йиғими ({brv} БҲМ)",
         "car_unconfirmed_item": "ставка тасдиқланмаган",
         "car_total": "Жами (фақат тасдиқланган қисмлар): {value} 💰",
+        "car_total_all": "Жами: {value} 💰",
         "car_missing": "Жамига кирмаган: {items}.",
-        "car_unverified": "Автомобиллар бўйича ставкалар расмий манбалар билан тасдиқланмаган. Ҳисоб тахминий — расмийлаштиришдан олдин суммани божхонадан аниқланг. ⚠️",
+        "car_unverified": "Ҳисоб очиқ манбалардаги ставкалар бўйича бажарилган, улар расмий тасдиқланмаган. Сумма тахминий: аниқ ҳисобни божхона ТИФ ТН коди бўйича қилади (tarif.customs.uz). ⚠️",
         "car_brv_note": "БҲМ: {brv} сўм · Курс: {rate}",
         "car_rate_unknown": "Доллар курси мавжуд эмас, шунинг учун БҲМ бўйича суммалар сўмда кўрсатилган.",
         "sum": "сўм",
@@ -650,26 +677,34 @@ def calculate_car(kind, volume, year, price, current_year, brv, usd_rate):
     """Возвращает словарь компонентов. None = ставка не подтверждена."""
     group = car_age_group(year, current_year)
 
-    # Пошлина
-    duty = None
+    # Пошлина = процент от стоимости + (объём, см³ × ставка $ за 1 см³)
+    duty_pct = duty_cc = duty_percent = duty_per_cc = None
     if kind == "electric":
         duty = Decimal("0")
     else:
-        rule = CAR_RULES.get(kind, {}).get(group)
-        if rule is not None:
-            per_cc = _bracket(rule["per_cc"], volume)
-            if per_cc is not None:
-                duty = price * rule["percent"] + volume * per_cc
+        rule = CAR_DUTY[group]
+        per_cc = _bracket(rule["per_cc"], volume)
+        if per_cc is None:
+            duty = None
+        else:
+            duty_pct = price * rule["percent"]
+            duty_cc = volume * per_cc
+            duty_percent = rule["percent"]
+            duty_per_cc = per_cc
+            duty = duty_pct + duty_cc
 
-    # НДС 12% от (стоимость + пошлина)
+    # НДС 12% от (стоимость + пошлина). Утильсбор и сбор в базу не входят.
     vat = None if duty is None else (price + duty) * CAR_VAT_RATE
 
     # Утильсбор (БРВ)
-    util_brv = None
-    if kind != "electric" and volume is not None:
-        util_brv = _bracket(CAR_UTIL_BRV["old" if group == "old" else "young"], volume)
+    young_old = "old" if group == "old" else "young"
+    if kind == "electric":
+        util_brv = CAR_UTIL_BRV_EV[young_old]
+    else:
+        util_brv = _bracket(CAR_UTIL_BRV[young_old], volume)
 
-    fee_brv = CAR_FEE_BRV
+    # Сбор за таможенное оформление (БРВ)
+    fee_brv = _bracket(CAR_FEE_SCALE, price)
 
     def conv(brv_count):
         if brv_count is None:
@@ -683,6 +718,10 @@ def calculate_car(kind, volume, year, price, current_year, brv, usd_rate):
     return {
         "group": group,
         "duty": duty,
+        "duty_pct": duty_pct,
+        "duty_cc": duty_cc,
+        "duty_percent": duty_percent,
+        "duty_per_cc": duty_per_cc,
         "vat": vat,
         "util_brv": util_brv,
         "util_uzs": util_uzs,
@@ -925,6 +964,15 @@ def finish_car(chat_id, st):
             return f"{label}: {format_number(uzs)} {s} (≈ {format_number(usd)} $)"
         return f"{label}: {format_number(uzs)} {s}"
 
+    duty_detail = []
+    if res["duty_cc"] is not None:
+        duty_detail = [
+            t(lang, "car_duty_pct", pct=pct(res["duty_percent"]),
+              value=format_number(res["duty_pct"])),
+            t(lang, "car_duty_cc", volume=format_number(volume),
+              rate=format_number(res["duty_per_cc"]),
+              value=format_number(res["duty_cc"])),
+        ]
     lines = [t(lang, "car_title"), SEP, t(lang, "car_type_line", value=t(lang, "car_" + kind))]
     if volume is not None:
         lines.append(t(lang, "car_volume_line", value=format_number(volume)))
@@ -933,6 +981,7 @@ def finish_car(chat_id, st):
         t(lang, "car_price_line", value=format_number(price)),
         "",
         usd_line("car_duty", res["duty"]),
+        *duty_detail,
         usd_line("car_vat", res["vat"]),
         brv_line("car_util", res["util_brv"], res["util_uzs"], res["util_usd"]),
         brv_line("car_fee", res["fee_brv"], res["fee_uzs"], res["fee_usd"]),
@@ -956,7 +1005,8 @@ def finish_car(chat_id, st):
     total_text = f"{format_number(total_usd)} $"
     if total_uzs > 0:
         total_text += f" + {format_number(total_uzs)} {s}"
-    lines += ["", t(lang, "car_total", value=total_text)]
+    total_key = "car_total" if missing else "car_total_all"
+    lines += ["", t(lang, total_key, value=total_text)]
     if missing:
         lines.append(t(lang, "car_missing", items=", ".join(missing)))
     rate_text = format_number(rate) if rate else "—"
